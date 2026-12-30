@@ -1,0 +1,33 @@
+[project]
+name = "minigrad"
+version = "0.1.0"
+description = "A NumPy autograd engine and small neural networks built with it"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    "beartype==0.23.1",
+    "einops==0.8.2",
+    "jaxtyping==0.3.11",
+    "numpy==2.5.5",
+    "pydantic==2.14.4",
+]
+
+[dependency-groups]
+dev = ["ruff==0.17.8", "ty==1.5.0"]
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["minigrad"]
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "UP", "NPY", "ANN001", "ANN002", "ANN003", "RUF"]
+
+[tool.ty.rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "warn"
+unsound-return = "error"
