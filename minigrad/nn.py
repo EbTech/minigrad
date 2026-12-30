@@ -12,7 +12,7 @@ Labels = Integer[Indices, "samples"]
 class Linear:
     """Y = X @ W.T + b. Given G = dL/dY, einsum computes dW = G.T @ X and dX = G @ W.
 
-    The batch shares one bias vector, so unbroadcast sums G over rows for db.
+    The batch shares one bias vector, so the gradient db sums G over rows.
     """
 
     def __init__(self, d_in: int, d_out: int, rng: np.random.Generator) -> None:

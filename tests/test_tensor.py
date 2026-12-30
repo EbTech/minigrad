@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from minigrad.tensor import Array, Tensor, einsum, unbroadcast
+from minigrad.tensor import Array, Tensor, einsum, rearrange, reduce, repeat
 
 
 def gradient(tensor: Tensor) -> Array:
@@ -14,6 +14,74 @@ def gradient(tensor: Tensor) -> Array:
 
 
 class TestTensor(unittest.TestCase):
+    def test_split_attention_heads(self) -> None:
+        """Splitting channels into heads also swaps the time and head axes."""
+        x = Tensor(np.arange(24).reshape(2, 3, 4))
+        heads = rearrange(x, "b t (h d) -> b h t d", h=2)
+        expected = x.data.reshape(2, 3, 2, 2).swapaxes(1, 2)
+        np.testing.assert_array_equal(heads.data, expected)
+
+        weights = np.arange(24.0).reshape(2, 2, 3, 2)
+        (heads * Tensor(weights)).sum().backward()
+        np.testing.assert_array_equal(
+            gradient(x), weights.swapaxes(1, 2).reshape(x.shape)
+        )
+
+    def test_center_each_token(self) -> None:
+        """A trailing singleton keeps the mean broadcastable over features."""
+        x = Tensor(np.arange(24).reshape(2, 3, 4))
+        centered = x - reduce(x, "... features -> ... 1", "mean")
+        expected = x.data - x.data.mean(axis=-1, keepdims=True)
+        np.testing.assert_allclose(centered.data, expected)
+        # The sum of centered features is zero, so this equals their sum of squares.
+        (centered * x).sum().backward()
+        np.testing.assert_allclose(gradient(x), 2 * expected)
+
+    def test_sum_and_reorder(self) -> None:
+        x = Tensor(np.arange(24).reshape(2, 3, 4))
+        totals = reduce(x, "b t c -> c b", "sum")
+        np.testing.assert_array_equal(totals.data, x.data.sum(axis=1).T)
+        weights = np.arange(8.0).reshape(4, 2)
+        (totals * Tensor(weights)).sum().backward()
+        expected = np.broadcast_to(weights.T[:, None, :], x.shape)
+        np.testing.assert_array_equal(gradient(x), expected)
+
+    def test_grouped_mean(self) -> None:
+        x = Tensor([1.0, 3.0, 7.0, 9.0])
+        means = reduce(x, "(group width) -> group", "mean", width=2)
+        np.testing.assert_array_equal(means.data, [2.0, 8.0])
+        (means * Tensor([2.0, 6.0])).sum().backward()
+        np.testing.assert_array_equal(gradient(x), [1.0, 1.0, 3.0, 3.0])
+
+    def test_repeat_heads(self) -> None:
+        """Each original head gets the sum of its copies' gradients."""
+        x = Tensor([[1.0, 2.0], [3.0, 4.0]])
+        heads = repeat(x, "head d -> (head copies) d", copies=3)
+        np.testing.assert_array_equal(heads.data, np.repeat(x.data, 3, axis=0))
+        weights = np.arange(12.0).reshape(6, 2)
+        (heads * Tensor(weights)).sum().backward()
+        expected = weights.reshape(2, 3, 2).sum(axis=1)
+        np.testing.assert_array_equal(gradient(x), expected)
+
+    def test_empty_batch(self) -> None:
+        x = Tensor(np.empty((0, 4)))
+        reduce(x, "b c -> b", "mean").sum().backward()
+        self.assertEqual(gradient(x).shape, (0, 4))
+
+    def test_axis_reductions(self) -> None:
+        x = Tensor(np.arange(24).reshape(2, 3, 4))
+        y = x.mean(axis=(0, -1), keepdims=True)
+        np.testing.assert_allclose(y.data, x.data.mean(axis=(0, -1), keepdims=True))
+        y.sum(axis=1).backward()
+        np.testing.assert_allclose(gradient(x), np.full(x.shape, 1 / 8))
+
+    def test_inverse_permutation(self) -> None:
+        """A three-cycle needs a different permutation on the way back."""
+        x = Tensor(np.arange(24).reshape(2, 3, 4))
+        weights = np.arange(24.0).reshape(3, 4, 2)
+        (x.permute_dims((1, -1, 0)) * Tensor(weights)).sum().backward()
+        np.testing.assert_array_equal(gradient(x), weights.transpose(2, 0, 1))
+
     def test_shared_intermediate(self) -> None:
         """Both branches contribute before the square passes its gradient on."""
         x = Tensor(2.0)
@@ -42,11 +110,14 @@ class TestTensor(unittest.TestCase):
     def test_unbroadcast(self) -> None:
         """Sum over added leading axes and any stretched singleton axes."""
         g = np.arange(24, dtype=np.float64).reshape(4, 2, 3)
-        np.testing.assert_array_equal(unbroadcast(g, (3,)), g.sum(axis=(0, 1)))
-        np.testing.assert_array_equal(
-            unbroadcast(g, (2, 1)), g.sum(axis=(0, 2))[:, None]
-        )
-        np.testing.assert_array_equal(unbroadcast(g, ()), g.sum())
+        for shape, expected in (
+            ((3,), g.sum(axis=(0, 1))),
+            ((2, 1), g.sum(axis=(0, 2))[:, None]),
+            ((), g.sum()),
+        ):
+            x = Tensor(np.ones(shape))
+            (x.broadcast_to(g.shape) * Tensor(g)).sum().backward()
+            np.testing.assert_array_equal(gradient(x), expected, strict=True)
 
     def test_repeated_indices(self) -> None:
         """Selecting a value twice contributes twice to its gradient."""

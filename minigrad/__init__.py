@@ -1,5 +1,5 @@
 """Small neural networks built on NumPy and reverse-mode autodiff."""
 
-from .tensor import Tensor, einsum
+from .tensor import Tensor, einsum, rearrange, reduce, repeat
 
-__all__ = ["Tensor", "einsum"]
+__all__ = ["Tensor", "einsum", "rearrange", "reduce", "repeat"]

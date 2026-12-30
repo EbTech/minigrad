@@ -57,14 +57,50 @@ The graph keeps references to tensor data and indices. Leave them unchanged
 until `backward()` finishes. Leaf gradients accumulate across backward passes
 until you clear them.
 
+## Rearrange, reduce and repeat by name
+
+Use `rearrange` to split each token's feature vector into attention heads
+and put the head axis before the time axis. Use `reduce` to sum or average
+over the axes you leave out. A `1` keeps a singleton axis for broadcasting.
+
+```python
+import numpy as np
+
+from minigrad import Tensor, rearrange, reduce
+
+x = Tensor(np.arange(48).reshape(2, 3, 8))  # batch, time, features
+heads = rearrange(x, "b t (h d) -> b h t d", h=2)  # (2, 2, 3, 4)
+centered = heads - reduce(heads, "... d -> ... 1", "mean")
+(centered * centered).mean().backward()
+assert x.grad is not None and x.grad.shape == x.shape
+```
+
+Use `repeat` to share values across a new axis. During backpropagation,
+the gradient of each original value is the sum over its copies.
+
+```python
+from minigrad import Tensor, repeat
+
+x = Tensor([1.0, 2.0])
+copies = repeat(x, "d -> batch d", batch=3)
+copies.sum().backward()
+print(x.grad)  # [3. 3.]
+```
+
+The helpers use [einops](https://einops.rocks/) to interpret the patterns.
+Each step runs on a `Tensor`, so gradients flow through the whole expression.
+For simple reductions, you can also use `heads.mean(axis=-1, keepdims=True)`
+or `heads.sum()`.
+
 ## Building another model
 
 A future language model can live alongside `minigrad/mlp.py` with a separate
 training script for token sequences. A good first addition is an embedding
 layer. Looking up a token is already a differentiable indexing operation, and
 `test_repeated_indices` shows how repeated tokens contribute to the same row.
-The current `Linear` and `cross_entropy` expect a batch of vectors and one label
-per example. Sequence inputs will need explicit handling of the time axis.
+To apply the existing `Linear` layer to every token, flatten the batch and
+time axes with `rearrange(x, "b t c -> (b t) c")`. Restore them after the
+layer with `rearrange(y, "(b t) c -> b t c", b=x.shape[0])`.
 
 ## Run the GitHub checks locally
 
