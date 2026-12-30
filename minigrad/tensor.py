@@ -17,15 +17,16 @@ type Array = np.ndarray[tuple[Any, ...], np.dtype[np.float64]]
 type Indices = np.ndarray[tuple[Any, ...], np.dtype[np.integer[Any]]]
 type Axis = int | tuple[int, ...] | None
 type Reduction = Literal["sum", "mean"]
-type GradFn = Callable[[Array], tuple[Array, ...]]  # dL/d(output) -> dL/d(each input)
+type GradFn = Callable[[Array], tuple[Array, ...]]  # One contribution per input.
 
 
 @dataclass(frozen=True)
 class _Operation:
     """Record an operation's inputs and how to pass gradients back to them.
 
-    For z = x * y, grad_fn takes g = dL/dz and returns (g * y, g * x) in input
-    order. Together with _unbroadcast, it computes the vector-Jacobian product.
+    For z = x * y, grad_fn takes g = dL/dz and returns (g * y, g * x) in
+    input order. If an input was broadcast, _unbroadcast sums over its
+    copies. Together these steps compute the vector-Jacobian product.
 
     Backward rules read tensors and indices by reference. Keep their data
     unchanged until backward() finishes.
@@ -38,8 +39,9 @@ class _Operation:
 class Tensor:
     """An array that remembers how it was computed.
 
-    Each call to a layer creates new tensors with their own records, so
-    multiple calls can contribute to the gradient of the same weights.
+    Weights and input data are leaves. Each operation on a leaf creates
+    a new tensor that refers back to it, so gradients from multiple uses
+    of the same weight all reach that weight.
     """
 
     def __init__(self, data: ArrayLike, op: _Operation | None = None) -> None:
@@ -142,7 +144,7 @@ class Tensor:
     def __getitem__(
         self, index: int | Indices | tuple[int, ...] | tuple[Indices, ...]
     ) -> Tensor:
-        """Select entries. Backward sends each gradient to its original position."""
+        """Select entries. Gradients for repeated indices add at the same position."""
 
         def scatter_add(g: Array) -> tuple[Array]:
             grad = np.zeros_like(self.data)
@@ -152,10 +154,11 @@ class Tensor:
         return Tensor(self.data[index], _Operation((self,), scatter_add))
 
     def backward(self) -> None:
-        """Accumulate gradients on leaves. Intermediate gradients are temporary.
+        """Backpropagate from a loss containing a single value.
 
-        Start with dL/dL = 1. Visit each tensor only after summing the
-        gradient contributions from all paths to the loss.
+        Start with dL/dL = 1. Process each tensor once all paths to the loss
+        have contributed to its gradient. Only leaves retain a .grad array,
+        which accumulates contributions across calls to backward().
         """
         if self.data.size != 1:
             raise ValueError(f"loss must be a single value, got {self.data.shape}")
@@ -173,7 +176,7 @@ class Tensor:
                 grads[source] = _accumulate(grads.get(source), g)
 
     def _outputs_first(self) -> Iterator[Tensor]:
-        """Reverse depth-first postorder so shared tensors get all gradients first."""
+        """Reverse depth-first postorder so each result precedes its inputs."""
         seen: set[Tensor] = set()
         order: list[Tensor] = []
         stack: list[tuple[Tensor, bool]] = [(self, False)]
@@ -212,8 +215,12 @@ def reduce(
 def einsum(a: Tensor, b: Tensor, pattern: str) -> Tensor:
     """Contract two tensors with named axes, as in nn.Linear.
 
-    Each gradient swaps one input with the output in the pattern. This assumes
-    each axis appears in at least two of the three lists and at most once per list.
+    To get an input's gradient, swap its axis list with the output's.
+    For "i k, k j -> i j", the gradient for a uses "i j, k j -> i k"
+    with the incoming gradient and b.
+
+    Each named axis must appear in at least two of the three axis lists
+    and at most once per list.
     """
     inputs, out = pattern.split("->")
     axes_a, axes_b = inputs.split(",")
@@ -235,8 +242,8 @@ def _accumulate(previous: Array | None, grad: Array) -> Array:
 def _unbroadcast(grad: Array, shape: tuple[int, ...]) -> Array:
     """Restore an input's shape by summing broadcast axes and expanding reduced ones.
 
-    For an input of shape (2, 1), a gradient of shape (4, 2, 3) becomes
-    (2, 3) after the first loop and (2, 1) after the second.
+    For an input broadcast from (2, 1) to (4, 2, 3), sum over the added
+    leading axis to get (2, 3), then over the last axis to recover (2, 1).
     """
     if grad.shape == shape:
         return np.copy(grad)  # The two inputs of x + y need independent gradients.

@@ -15,7 +15,7 @@ def gradient(tensor: Tensor) -> Array:
 
 class TestTensor(unittest.TestCase):
     def test_split_attention_heads(self) -> None:
-        """Splitting channels into heads also swaps the time and head axes."""
+        """Split channels into heads, then move the head axis before time."""
         x = Tensor(np.arange(24).reshape(2, 3, 4))
         heads = rearrange(x, "b t (h d) -> b h t d", h=2)
         expected = x.data.reshape(2, 3, 2, 2).swapaxes(1, 2)
@@ -33,7 +33,7 @@ class TestTensor(unittest.TestCase):
         centered = x - reduce(x, "... features -> ... 1", "mean")
         expected = x.data - x.data.mean(axis=-1, keepdims=True)
         np.testing.assert_allclose(centered.data, expected)
-        # The sum of centered features is zero, so this equals their sum of squares.
+        # Since centered sums to zero per token, sum(centered * x) = sum(centered**2).
         (centered * x).sum().backward()
         np.testing.assert_allclose(gradient(x), 2 * expected)
 

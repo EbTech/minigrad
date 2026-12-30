@@ -6,9 +6,7 @@ from .tensor import Tensor
 
 
 class SGD:
-    """SGD only needs the parameters and their gradients. You can swap in
-    another optimizer such as Adam without changing the layers.
-    """
+    """Stochastic gradient descent updates each parameter using its gradient."""
 
     def __init__(self, parameters: Iterable[Tensor], learning_rate: float) -> None:
         # A shared tensor collects gradients from every use. Update it once.
@@ -16,15 +14,17 @@ class SGD:
         self.learning_rate = learning_rate
 
     def zero_grad(self) -> None:
-        """Clear accumulated gradients once per optimizer step.
+        """Clear parameter gradients before the next batch.
 
-        To split one batch across several backward passes, scale each microbatch's
-        mean loss by its share of the examples before calling backward().
+        If you split N examples across several backward passes, clear once
+        at the start. For each group of n examples with mean loss L, call
+        (L * Tensor(n / N)).backward() so all examples carry equal weight.
         """
         for p in self.parameters:
             p.grad = None
 
     def step(self) -> None:
+        """Subtract learning_rate * grad from each parameter that has a gradient."""
         for p in self.parameters:
             if p.grad is not None:
                 p.data -= self.learning_rate * p.grad

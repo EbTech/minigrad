@@ -10,7 +10,10 @@ from .tensor import Tensor
 
 
 class MLP:
-    """Linear layers with ReLU between them. [2, 16, 3] has one hidden layer."""
+    """Linear layers with ReLU between them.
+
+    Sizes [2, 16, 3] give two input features, 16 hidden units and three logits.
+    """
 
     def __init__(self, sizes: Sequence[int], rng: np.random.Generator) -> None:
         if len(sizes) < 2 or any(size <= 0 for size in sizes):

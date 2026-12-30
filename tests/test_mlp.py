@@ -60,7 +60,8 @@ class TestMLP(unittest.TestCase):
         layer.weights.data.fill(2.0)
         optimizer = SGD(model.parameters(), learning_rate=0.1)
 
-        # y = w * (3w + b) + b. At w=2 and b=0 the gradients are 12 and 3.
+        # At w=2 and b=0, ReLU passes 3w + b through unchanged.
+        # Locally y = w * (3w + b) + b, so dy/dw = 12 and dy/db = 3.
         model(Tensor([[3.0]])).backward()
         optimizer.step()
         np.testing.assert_allclose(layer.weights.data, [[0.8]])

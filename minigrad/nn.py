@@ -10,9 +10,10 @@ Labels = Integer[Indices, "samples"]
 
 
 class Linear:
-    """Y = X @ W.T + b. Given G = dL/dY, einsum computes dW = G.T @ X and dX = G @ W.
+    """Compute Y = X @ W.T + b with one example per row of X.
 
-    The batch shares one bias vector, so the gradient db sums G over rows.
+    Given G = dL/dY, the backward rule for einsum gives dL/dW = G.T @ X
+    and dL/dX = G @ W. All rows share the same bias, so dL/db = G.sum(axis=0).
     """
 
     def __init__(self, d_in: int, d_out: int, rng: np.random.Generator) -> None:
@@ -37,11 +38,13 @@ def cross_entropy(
     logits: Float64[Tensor, "samples classes"],
     targets: Labels,
 ) -> Float64[Tensor, ""]:
-    """Mean negative log probability of the correct class in each row.
+    """Average the negative log probability of the target class over the batch.
 
-    For one example with target 1, indexing sends [0, -1, 0] back to log_softmax.
-    Its backward rule gives [p0, p1 - 1, p2], the multiclass analogue of sigmoid(z) - y.
-    Averaging over N examples divides each gradient by N.
+    Consider one example with three classes and target index 1. Indexing
+    sends [0, -1, 0] back to log_softmax. For softmax probabilities p,
+    the gradient with respect to the logits is [p0, p1 - 1, p2], the
+    multiclass analogue of sigmoid(z) - y in the binary classifier.
+    Averaging over N examples divides each row's gradient by N.
     """
     if len(targets) == 0:
         raise ValueError("Cross-entropy needs at least one example")
