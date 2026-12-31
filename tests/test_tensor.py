@@ -125,6 +125,16 @@ class TestTensor(unittest.TestCase):
         x[np.array([2, 0, 2])].mean().backward()
         np.testing.assert_allclose(gradient(x), [1 / 3, 0, 2 / 3])
 
+    def test_mixed_indices(self) -> None:
+        """Pick one row and count both contributions to its last column."""
+        columns = np.array([2, 0, 2], dtype=np.intp)
+        for row in (1, np.int64(1)):
+            x = Tensor(np.arange(6).reshape(2, 3))
+            selected = x[row, columns]
+            np.testing.assert_array_equal(selected.data, [5, 3, 5])
+            (selected * Tensor([1, 2, 3])).sum().backward()
+            np.testing.assert_array_equal(gradient(x), [[0, 0, 0], [2, 0, 4]])
+
     def test_shared_dot_product(self) -> None:
         x, w = Tensor([2.0, 3.0]), Tensor([1.0, 4.0])
         score = einsum(x, w, "i, i ->")

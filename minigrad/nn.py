@@ -6,8 +6,6 @@ from jaxtyping import Float64, Integer, jaxtyped
 
 from .tensor import Indices, Tensor, einsum
 
-Labels = Integer[Indices, "samples"]
-
 
 class Linear:
     """Compute Y = X @ W.T + b with one example per row of X.
@@ -36,7 +34,7 @@ class Linear:
 @jaxtyped(typechecker=beartype)
 def cross_entropy(
     logits: Float64[Tensor, "samples classes"],
-    targets: Labels,
+    targets: Integer[Indices, " samples"],
 ) -> Float64[Tensor, ""]:
     """Average the negative log probability of the target class over the batch.
 

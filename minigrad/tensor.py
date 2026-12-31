@@ -6,7 +6,7 @@ Tensor.backward walks the resulting graph from the loss back to the leaves.
 
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, SupportsIndex
 
 import einops
 import einops.array_api
@@ -15,9 +15,8 @@ from numpy.typing import ArrayLike
 
 type Array = np.ndarray[tuple[Any, ...], np.dtype[np.float64]]
 type Indices = np.ndarray[tuple[Any, ...], np.dtype[np.integer[Any]]]
+type _Index = SupportsIndex | Indices
 type Axis = int | tuple[int, ...] | None
-type Reduction = Literal["sum", "mean"]
-type GradFn = Callable[[Array], tuple[Array, ...]]  # One contribution per input.
 
 
 @dataclass(frozen=True)
@@ -33,7 +32,7 @@ class _Operation:
     """
 
     inputs: tuple[Tensor, *tuple[Tensor, ...]]  # one or more tensors
-    grad_fn: GradFn
+    grad_fn: Callable[[Array], tuple[Array, ...]]  # One contribution per input.
 
 
 class Tensor:
@@ -141,14 +140,13 @@ class Tensor:
         )
         return Tensor(log_p, op)
 
-    def __getitem__(
-        self, index: int | Indices | tuple[int, ...] | tuple[Indices, ...]
-    ) -> Tensor:
+    def __getitem__(self, index: _Index | tuple[_Index, ...]) -> Tensor:
         """Select entries. Gradients for repeated indices add at the same position."""
 
         def scatter_add(g: Array) -> tuple[Array]:
             grad = np.zeros_like(self.data)
-            np.add.at(grad, index, g)  # Repeated indices must accumulate.
+            # NumPy's add.at stubs omit mixed tuples such as (row, columns).
+            np.add.at(grad, index, g)  # ty: ignore[invalid-argument-type]
             return (grad,)
 
         return Tensor(self.data[index], _Operation((self,), scatter_add))
@@ -204,7 +202,7 @@ def repeat(tensor: Tensor, pattern: str, **axes_lengths: int) -> Tensor:
 
 
 def reduce(
-    tensor: Tensor, pattern: str, reduction: Reduction, **axes_lengths: int
+    tensor: Tensor, pattern: str, reduction: Literal["sum", "mean"], **axes_lengths: int
 ) -> Tensor:
     """Sum or average the omitted axes. Use 1 to retain a singleton dimension."""
     if reduction not in ("sum", "mean"):

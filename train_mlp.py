@@ -2,13 +2,13 @@
 
 import numpy as np
 from beartype import beartype
-from jaxtyping import Float64, jaxtyped
+from jaxtyping import Float64, Integer, jaxtyped
 from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveFloat, PositiveInt
 
 from minigrad.mlp import MLP
-from minigrad.nn import Labels, cross_entropy
+from minigrad.nn import cross_entropy
 from minigrad.optim import SGD
-from minigrad.tensor import Array, Tensor
+from minigrad.tensor import Array, Indices, Tensor
 
 
 class ExperimentConfig(BaseModel):
@@ -30,7 +30,7 @@ class ExperimentConfig(BaseModel):
     log_every: PositiveInt = 100
 
 
-def demo_data() -> tuple[Array, Labels]:
+def demo_data() -> tuple[Float64[Array, "samples 2"], Integer[Indices, " samples"]]:
     # Each opposite pair shares a class. All three pairs have the same midpoint,
     # so a linear classifier cannot separate them.
     x = np.array([[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1]], dtype=np.float64)
@@ -43,7 +43,7 @@ def train(
     model: MLP,
     optimizer: SGD,
     x: Float64[Array, "samples {model.d_in}"],
-    y: Labels,
+    y: Integer[Indices, " samples"],
     *,
     epochs: int,
     batch_size: int,
