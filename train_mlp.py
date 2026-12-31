@@ -5,10 +5,11 @@ from beartype import beartype
 from jaxtyping import Float64, Integer, jaxtyped
 from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveFloat, PositiveInt
 
+from minigrad import Tensor, no_grad
 from minigrad.mlp import MLP
 from minigrad.nn import cross_entropy
-from minigrad.optim import SGD
-from minigrad.tensor import Array, Indices, Tensor
+from minigrad.optim import SGD, Optimizer
+from minigrad.tensor import Array, Indices
 
 
 class ExperimentConfig(BaseModel):
@@ -30,6 +31,7 @@ class ExperimentConfig(BaseModel):
     log_every: PositiveInt = 100
 
 
+# The leading space in " samples" keeps Ruff from reading it as a type name.
 def demo_data() -> tuple[Float64[Array, "samples 2"], Integer[Indices, " samples"]]:
     # Each opposite pair shares a class. All three pairs have the same midpoint,
     # so a linear classifier cannot separate them.
@@ -38,10 +40,11 @@ def demo_data() -> tuple[Float64[Array, "samples 2"], Integer[Indices, " samples
     return x, y
 
 
+@np.errstate(over="raise", invalid="raise", divide="raise")
 @jaxtyped(typechecker=beartype)
 def train(
     model: MLP,
-    optimizer: SGD,
+    optimizer: Optimizer,
     x: Float64[Array, "samples {model.d_in}"],
     y: Integer[Indices, " samples"],
     *,
@@ -50,7 +53,7 @@ def train(
     rng: np.random.Generator,
     log_every: int = 100,
 ) -> None:
-    """Build a fresh computation graph for each minibatch and take one SGD step."""
+    """Build a fresh computation graph for each minibatch and take one optimizer step."""
     for epoch in range(1, epochs + 1):
         order = rng.permutation(len(x))
         for start in range(0, len(x), batch_size):
@@ -62,7 +65,8 @@ def train(
             optimizer.step()
 
         if epoch in (1, epochs) or epoch % log_every == 0:
-            loss = cross_entropy(model(Tensor(x)), y)
+            with no_grad():
+                loss = cross_entropy(model(Tensor(x)), y)
             print(f"epoch {epoch:>5}  loss {loss.data:.6f}")
 
 
@@ -86,7 +90,8 @@ def main(config: ExperimentConfig | None = None) -> None:
         log_every=config.log_every,
     )
 
-    probabilities = np.exp(model(Tensor(x)).log_softmax().data)
+    with no_grad():
+        probabilities = np.exp(model(Tensor(x)).log_softmax().data)
     with np.printoptions(precision=4, suppress=True):
         for features, label, p in zip(x, y, probabilities, strict=True):
             print(f"{features} -> {p.argmax()} (label {label}, probabilities {p})")

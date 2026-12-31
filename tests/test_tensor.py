@@ -4,7 +4,9 @@ import unittest
 
 import numpy as np
 
-from minigrad.tensor import Array, Tensor, einsum, rearrange, reduce, repeat
+from minigrad import Tensor, einsum, no_grad, rearrange, reduce, repeat
+from minigrad.tensor import Array
+from tests.gradcheck import check_grad
 
 
 def gradient(tensor: Tensor) -> Array:
@@ -14,6 +16,51 @@ def gradient(tensor: Tensor) -> Array:
 
 
 class TestTensor(unittest.TestCase):
+    def test_einsum_ellipsis(self) -> None:
+        x = Tensor(np.ones((2, 3)))
+        y = Tensor(np.arange(12).reshape(2, 2, 3))
+        for pattern in ("i ... j, i ... j -> i ... j", "i … j, i … j -> i … j"):
+            with self.subTest(pattern=pattern), self.assertRaises(ValueError):
+                einsum(x, y, pattern)
+
+        # Both sums have shape (2, 3). Naming the middle axis selects the right one.
+        einsum(x, y, "i j, i k j -> i k j").sum().backward()
+        np.testing.assert_array_equal(gradient(x), y.data.sum(axis=1))
+        x.grad = None
+        einsum(x, y, "... i j, ... i j -> ... i j").sum().backward()
+        np.testing.assert_array_equal(gradient(x), y.data.sum(axis=0))
+
+    def test_no_grad_is_scoped(self) -> None:
+        x = Tensor(2.0)
+        with no_grad():
+            with no_grad():
+                y = x * x
+            z = y + x
+        self.assertEqual(z.data.item(), 6.0)
+        # Outside the block, y and z contribute as constants with respect to x.
+        (x * z + y).backward()
+        self.assertEqual(gradient(x).item(), 6.0)
+
+    def test_repr_shows_shape_and_operation(self) -> None:
+        x = Tensor([1.0, 2.0])
+        self.assertIn("shape=(2,), op=None", repr(x))
+        self.assertIn("shape=(), op='sum'", repr(x.sum()))
+
+    def test_broadcast_product(self) -> None:
+        """Each input broadcasts over a different axis and x contributes twice."""
+        x = Tensor([[1.0], [-2.0]])
+        y = Tensor([0.5, 1.0, 3.0])
+        check_grad(lambda: (x * y + x).mean(), x, y)
+
+    def test_check_grad_catches_a_broken_path(self) -> None:
+        """Wrapping x.data in a new tensor loses the second path back to x."""
+        x, y = Tensor(2.0), Tensor(3.0)
+        (x * y).backward()
+        with self.assertRaisesRegex(AssertionError, "Gradient for input 0"):
+            check_grad(lambda: x * y + Tensor(x.data), x)
+        self.assertEqual(gradient(x).item(), 3.0)
+        self.assertEqual(gradient(y).item(), 2.0)
+
     def test_split_attention_heads(self) -> None:
         """Split channels into heads, then move the head axis before time."""
         x = Tensor(np.arange(24).reshape(2, 3, 4))

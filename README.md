@@ -1,8 +1,8 @@
 # minigrad
 
 Minigrad implements reverse-mode automatic differentiation for NumPy arrays.
-In [minigrad/tensor.py](minigrad/tensor.py), each operation records its
-inputs and a rule for passing gradients back to them.
+By default, [Tensor](minigrad/tensor.py) records each operation's inputs
+and a rule for passing gradients back to them.
 
 ## Train a multilayer perceptron two ways
 
@@ -15,15 +15,13 @@ uv run --locked python train_mlp.py
 ```
 
 1. [manual_mlp.py](examples/manual_mlp.py) is a minimal, self-contained MLP.
-   Each layer spells out its own backward pass in NumPy.
+   Each layer implements its own backward pass.
 2. [train_mlp.py](train_mlp.py) uses minigrad's full autograd engine.
-   `loss.backward()` computes gradients from the operations recorded during
-   the forward pass.
+   `loss.backward()` computes gradients for the whole network.
 
-Compare `Linear.backward` in the first example with `einsum` in
-[tensor.py](minigrad/tensor.py). For `Y = X @ W.T` and `G = dL/dY`, both
-compute `G.T @ X` for the weights and `G @ W` for the inputs. Minigrad
-derives both formulas from the forward `einsum` pattern.
+Compare `Linear.backward` with `einsum` in [tensor.py](minigrad/tensor.py).
+For `Y = X @ W.T` and `G = dL/dY`, both compute `G.T @ X` for the weights
+and `G @ W` for the inputs. Minigrad derives both from the forward pattern.
 
 ## How autograd works
 
@@ -39,14 +37,26 @@ x = Tensor([2.0, -3.0])
 print(x.grad)  # [ 4. -6.]
 ```
 
-The sum sends a gradient of one to each product. For `a * b`, the derivative
-with respect to `a` is `b` and vice versa. Here both inputs are `x`, so the
-contributions add up to `2 * x`. Only **leaves** (tensors created directly,
-like `x` and the model's weights) retain `.grad` after backpropagation.
+The sum sends a gradient of one to each product. Each occurrence of `x`
+contributes `x`, so the two paths add up to twice its value. Only **leaves**
+such as `x` and model weights accumulate gradients in `.grad`. The training
+loop calls `optimizer.zero_grad()` to clear parameter gradients between batches.
 
-The [tensor tests](tests/test_tensor.py) show how gradients flow through
-repeated indices and [einops](https://einops.rocks/) patterns for
-`rearrange`, `reduce` and `repeat`.
+The [tensor tests](tests/test_tensor.py) cover repeated indices and
+[einops](https://einops.rocks/) patterns. [check_grad](tests/gradcheck.py)
+compares gradients with finite differences.
+
+## Models and weights
+
+Each [Module](minigrad/module.py) names its parameters and child modules in
+`_members()`. Pass `model.parameters()` to [SGD or Adam](minigrad/optim.py).
+`model.named_parameters()` yields each tensor once, with a name such as
+`layers.0.weights`.
+
+`model.save_weights("model.npz")` stores weights and biases only. Call
+`model.load_weights("model.npz")` on a model with the same architecture and
+weight sharing. Use a fresh optimizer for training or `with no_grad():` to
+skip graph recording during inference.
 
 ## Run the [GitHub checks](.github/workflows/ci.yml) locally
 

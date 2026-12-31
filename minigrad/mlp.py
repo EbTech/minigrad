@@ -1,23 +1,24 @@
 """A fully connected classifier with one output logit per class."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from itertools import pairwise
 
 import numpy as np
 
+from .module import Module
 from .nn import Linear
 from .tensor import Tensor
 
 
-class MLP:
+class MLP(Module):
     """Linear layers with ReLU between them.
 
     Sizes [2, 16, 3] give two input features, 16 hidden units and three logits.
     """
 
     def __init__(self, sizes: Sequence[int], rng: np.random.Generator) -> None:
-        if len(sizes) < 2 or any(size <= 0 for size in sizes):
-            raise ValueError("Provide at least an input and output size, all positive")
+        if len(sizes) < 2:
+            raise ValueError("MLP requires at least an input and an output size")
         self.d_in = sizes[0]
         self.layers = [Linear(d_in, d_out, rng) for d_in, d_out in pairwise(sizes)]
 
@@ -31,5 +32,6 @@ class MLP:
             x = layer(x).relu()
         return last(x)
 
-    def parameters(self) -> list[Tensor]:
-        return [p for layer in self.layers for p in layer.parameters()]
+    def _members(self) -> Iterator[tuple[str, Linear]]:
+        for i, layer in enumerate(self.layers):
+            yield f"layers.{i}", layer
