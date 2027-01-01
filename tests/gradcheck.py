@@ -8,11 +8,18 @@ from minigrad import Tensor, no_grad
 from minigrad.tensor import Array
 
 
+def gradient(tensor: Tensor) -> Array:
+    """Return a leaf's gradient or fail the test if backward missed it."""
+    if tensor.grad is None:
+        raise AssertionError(f"Missing gradient for {tensor}")
+    return tensor.grad
+
+
 @no_grad()
 def _numerical_gradient(values: Array, loss: Callable[[], float]) -> Array:
     """Estimate each partial derivative while holding the other entries fixed."""
     h = 1e-5
-    gradient = np.empty_like(values)
+    estimate = np.empty_like(values)
     for index in np.ndindex(values.shape):
         original = values[index]
         try:
@@ -22,8 +29,8 @@ def _numerical_gradient(values: Array, loss: Callable[[], float]) -> Array:
             minus = loss()
         finally:
             values[index] = original
-        gradient[index] = (plus - minus) / (2 * h)
-    return gradient
+        estimate[index] = (plus - minus) / (2 * h)
+    return estimate
 
 
 def check_grad(

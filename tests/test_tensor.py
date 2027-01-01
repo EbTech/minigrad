@@ -1,4 +1,4 @@
-"""Small examples whose gradients can be checked by hand."""
+"""Check tensor gradients by hand and with finite differences."""
 
 import unittest
 
@@ -6,29 +6,51 @@ import numpy as np
 
 from minigrad import Tensor, einsum, no_grad, rearrange, reduce, repeat
 from minigrad.tensor import Array
-from tests.gradcheck import check_grad
-
-
-def gradient(tensor: Tensor) -> Array:
-    if tensor.grad is None:
-        raise AssertionError(f"Missing gradient for {tensor}")
-    return tensor.grad
+from tests.gradcheck import check_grad, gradient
 
 
 class TestTensor(unittest.TestCase):
-    def test_einsum_ellipsis(self) -> None:
-        x = Tensor(np.ones((2, 3)))
-        y = Tensor(np.arange(12).reshape(2, 2, 3))
-        for pattern in ("i ... j, i ... j -> i ... j", "i … j, i … j -> i … j"):
-            with self.subTest(pattern=pattern), self.assertRaises(ValueError):
-                einsum(x, y, pattern)
+    def test_repr_shows_shape_and_operation(self) -> None:
+        x = Tensor([1.0, 2.0])
+        self.assertIn("shape=(2,), op=None", repr(x))
+        self.assertIn("shape=(), op='sum'", repr(x.sum()))
 
-        # Both sums have shape (2, 3). Naming the middle axis selects the right one.
-        einsum(x, y, "i j, i k j -> i k j").sum().backward()
-        np.testing.assert_array_equal(gradient(x), y.data.sum(axis=1))
-        x.grad = None
-        einsum(x, y, "... i j, ... i j -> ... i j").sum().backward()
-        np.testing.assert_array_equal(gradient(x), y.data.sum(axis=0))
+    def test_backward_requires_one_value(self) -> None:
+        with self.assertRaises(ValueError):
+            Tensor([1.0, 2.0]).backward()
+
+    def test_shared_intermediate(self) -> None:
+        """Both branches contribute before the square passes its gradient on."""
+        x = Tensor(2.0)
+        square = x * x
+        loss = (square + x) * (square - x)
+        loss.backward()
+        # d(x^4 - x^2)/dx = 4x^3 - 2x
+        self.assertEqual(gradient(x).item(), 28.0)
+        self.assertIsNone(square.grad)
+
+    def test_scalar_accumulation(self) -> None:
+        x = Tensor(3.0)
+        (-x).backward()
+        (-x).backward()
+        grad = gradient(x)
+        self.assertIsInstance(grad, np.ndarray)
+        self.assertEqual(grad.shape, ())
+        self.assertEqual(grad.item(), -2.0)
+
+    def test_independent_leaf_gradients(self) -> None:
+        x, y = Tensor([1.0, 2.0]), Tensor([3.0, 4.0])
+        (x + y).mean().backward()
+        gradient(x).fill(0)
+        np.testing.assert_array_equal(gradient(y), [0.5, 0.5])
+
+    def test_shared_gradient_accumulation(self) -> None:
+        """Adding a second contribution to x must leave y's gradient unchanged."""
+        x, y = Tensor([1.0, 2.0]), Tensor([3.0, 4.0])
+        z = x + y + x
+        (z * Tensor([2.0, -3.0])).sum().backward()
+        np.testing.assert_array_equal(gradient(x), [4.0, -6.0])
+        np.testing.assert_array_equal(gradient(y), [2.0, -3.0])
 
     def test_no_grad_is_scoped(self) -> None:
         x = Tensor(2.0)
@@ -41,17 +63,6 @@ class TestTensor(unittest.TestCase):
         (x * z + y).backward()
         self.assertEqual(gradient(x).item(), 6.0)
 
-    def test_repr_shows_shape_and_operation(self) -> None:
-        x = Tensor([1.0, 2.0])
-        self.assertIn("shape=(2,), op=None", repr(x))
-        self.assertIn("shape=(), op='sum'", repr(x.sum()))
-
-    def test_broadcast_product(self) -> None:
-        """Each input broadcasts over a different axis and x contributes twice."""
-        x = Tensor([[1.0], [-2.0]])
-        y = Tensor([0.5, 1.0, 3.0])
-        check_grad(lambda: (x * y + x).mean(), x, y)
-
     def test_check_grad_catches_a_broken_path(self) -> None:
         """Wrapping x.data in a new tensor loses the second path back to x."""
         x, y = Tensor(2.0), Tensor(3.0)
@@ -61,6 +72,79 @@ class TestTensor(unittest.TestCase):
         self.assertEqual(gradient(x).item(), 3.0)
         self.assertEqual(gradient(y).item(), 2.0)
 
+    def test_broadcast_product(self) -> None:
+        """Each input broadcasts over a different axis and x contributes twice."""
+        x = Tensor([[1.0], [-2.0]])
+        y = Tensor([0.5, 1.0, 3.0])
+        check_grad(lambda: (x * y + x).mean(), x, y)
+
+    def test_relu_uses_zero_gradient_at_zero(self) -> None:
+        x = Tensor([-1.0, 0.0, 1.0])
+        x.relu().sum().backward()
+        np.testing.assert_array_equal(gradient(x), [0.0, 0.0, 1.0])
+
+    def test_unbroadcast(self) -> None:
+        """Sum over added leading axes and any stretched singleton axes."""
+        g = np.arange(24, dtype=np.float64).reshape(4, 2, 3)
+        for shape, expected in (
+            ((3,), g.sum(axis=(0, 1))),
+            ((2, 1), g.sum(axis=(0, 2))[:, None]),
+            ((), g.sum()),
+        ):
+            with self.subTest(shape=shape):
+                x = Tensor(np.ones(shape))
+                (x.broadcast_to(g.shape) * Tensor(g)).sum().backward()
+                np.testing.assert_array_equal(gradient(x), expected, strict=True)
+
+    def test_empty_batch(self) -> None:
+        x = Tensor(np.empty((0, 4)))
+        reduce(x, "b c -> b", "mean").sum().backward()
+        self.assertEqual(gradient(x).shape, (0, 4))
+
+    def test_axis_reductions(self) -> None:
+        x = Tensor(np.arange(24).reshape(2, 3, 4))
+        y = x.mean(axis=(0, -1), keepdims=True)
+        np.testing.assert_allclose(y.data, x.data.mean(axis=(0, -1), keepdims=True))
+        y.sum(axis=1).backward()
+        np.testing.assert_allclose(gradient(x), np.full(x.shape, 1 / 8))
+
+    def test_inverse_permutation(self) -> None:
+        """A three-cycle needs a different permutation on the way back."""
+        x = Tensor(np.arange(24).reshape(2, 3, 4))
+        weights = np.arange(24.0).reshape(3, 4, 2)
+        (x.permute_dims((1, -1, 0)) * Tensor(weights)).sum().backward()
+        np.testing.assert_array_equal(gradient(x), weights.transpose(2, 0, 1))
+
+    def test_repeated_indices(self) -> None:
+        """Selecting a value twice contributes twice to its gradient."""
+        x = Tensor([2.0, 3.0, 5.0])
+        x[np.array([2, 0, 2])].mean().backward()
+        np.testing.assert_allclose(gradient(x), [1 / 3, 0, 2 / 3])
+
+    def test_mixed_indices(self) -> None:
+        """Pick one row and count both contributions to its last column."""
+        columns = np.array([2, 0, 2], dtype=np.intp)
+        for row in (1, np.int64(1)):
+            with self.subTest(row=row):
+                x = Tensor(np.arange(6).reshape(2, 3))
+                selected = x[row, columns]
+                np.testing.assert_array_equal(selected.data, [5, 3, 5])
+                (selected * Tensor([1, 2, 3])).sum().backward()
+                np.testing.assert_array_equal(gradient(x), [[0, 0, 0], [2, 0, 4]])
+
+    def test_log_softmax(self) -> None:
+        """The two rows have probabilities [1/2, 1/2] and [1, 0] to machine precision."""
+        x = Tensor([[1e20, 1e20], [1000.0, -1000.0]])
+        log_p = x.log_softmax()
+        np.testing.assert_allclose(log_p.data, [[-np.log(2), -np.log(2)], [0, -2000]])
+
+        weights = Tensor([[1.0, 3.0], [4.0, 2.0]])
+        (weights * log_p).mean().backward()
+        # Subtract each row's total weight times its probabilities, then divide by 4.
+        np.testing.assert_allclose(gradient(x), np.array([[-1, 1], [-2, 2]]) / 4)
+
+
+class TestEinops(unittest.TestCase):
     def test_split_attention_heads(self) -> None:
         """Split channels into heads, then move the head axis before time."""
         x = Tensor(np.arange(24).reshape(2, 3, 4))
@@ -110,77 +194,30 @@ class TestTensor(unittest.TestCase):
         expected = weights.reshape(2, 3, 2).sum(axis=1)
         np.testing.assert_array_equal(gradient(x), expected)
 
-    def test_empty_batch(self) -> None:
-        x = Tensor(np.empty((0, 4)))
-        reduce(x, "b c -> b", "mean").sum().backward()
-        self.assertEqual(gradient(x).shape, (0, 4))
+    def test_einsum_gradients(self) -> None:
+        """Unequal output weights expose axis swaps that a plain sum could hide."""
+        rng = np.random.default_rng(0)
 
-    def test_axis_reductions(self) -> None:
-        x = Tensor(np.arange(24).reshape(2, 3, 4))
-        y = x.mean(axis=(0, -1), keepdims=True)
-        np.testing.assert_allclose(y.data, x.data.mean(axis=(0, -1), keepdims=True))
-        y.sum(axis=1).backward()
-        np.testing.assert_allclose(gradient(x), np.full(x.shape, 1 / 8))
+        def check(pattern: str, a: Array, b: Array, expected: Array) -> None:
+            with self.subTest(pattern=pattern):
+                x, y = Tensor(a), Tensor(b)
+                np.testing.assert_allclose(einsum(x, y, pattern).data, expected)
+                weights = Tensor(rng.normal(size=expected.shape))
+                check_grad(lambda: (einsum(x, y, pattern) * weights).sum(), x, y)
 
-    def test_inverse_permutation(self) -> None:
-        """A three-cycle needs a different permutation on the way back."""
-        x = Tensor(np.arange(24).reshape(2, 3, 4))
-        weights = np.arange(24.0).reshape(3, 4, 2)
-        (x.permute_dims((1, -1, 0)) * Tensor(weights)).sum().backward()
-        np.testing.assert_array_equal(gradient(x), weights.transpose(2, 0, 1))
+        a, b = rng.normal(size=(2, 3)), rng.normal(size=(3, 4))
+        check("i k, k j -> i j", a, b, a @ b)
+        check("k i, j k -> j i", a.T, b.T, (a @ b).T)
+        check("i, j -> i j", a[0], b[0], np.outer(a[0], b[0]))
 
-    def test_shared_intermediate(self) -> None:
-        """Both branches contribute before the square passes its gradient on."""
-        x = Tensor(2.0)
-        square = x * x
-        loss = (square + x) * (square - x)
-        loss.backward()
-        # d(x^4 - x^2)/dx = 4x^3 - 2x
-        self.assertEqual(gradient(x).item(), 28.0)
-        self.assertIsNone(square.grad)
+        # Identical output shapes can hide a broadcast along the wrong axis.
+        b = rng.normal(size=(2, 2, 3))
+        check("i j, i k j -> i k j", a, b, a[:, None, :] * b)
+        check("... i j, ... i j -> ... i j", a, b, a * b)
 
-    def test_scalar_accumulation(self) -> None:
-        x = Tensor(3.0)
-        (-x).backward()
-        (-x).backward()
-        grad = gradient(x)
-        self.assertIsInstance(grad, np.ndarray)
-        self.assertEqual(grad.shape, ())
-        self.assertEqual(grad.item(), -2.0)
-
-    def test_independent_leaf_gradients(self) -> None:
-        x, y = Tensor([1.0, 2.0]), Tensor([3.0, 4.0])
-        (x + y).mean().backward()
-        gradient(x).fill(0)
-        np.testing.assert_array_equal(gradient(y), [0.5, 0.5])
-
-    def test_unbroadcast(self) -> None:
-        """Sum over added leading axes and any stretched singleton axes."""
-        g = np.arange(24, dtype=np.float64).reshape(4, 2, 3)
-        for shape, expected in (
-            ((3,), g.sum(axis=(0, 1))),
-            ((2, 1), g.sum(axis=(0, 2))[:, None]),
-            ((), g.sum()),
-        ):
-            x = Tensor(np.ones(shape))
-            (x.broadcast_to(g.shape) * Tensor(g)).sum().backward()
-            np.testing.assert_array_equal(gradient(x), expected, strict=True)
-
-    def test_repeated_indices(self) -> None:
-        """Selecting a value twice contributes twice to its gradient."""
-        x = Tensor([2.0, 3.0, 5.0])
-        x[np.array([2, 0, 2])].mean().backward()
-        np.testing.assert_allclose(gradient(x), [1 / 3, 0, 2 / 3])
-
-    def test_mixed_indices(self) -> None:
-        """Pick one row and count both contributions to its last column."""
-        columns = np.array([2, 0, 2], dtype=np.intp)
-        for row in (1, np.int64(1)):
-            x = Tensor(np.arange(6).reshape(2, 3))
-            selected = x[row, columns]
-            np.testing.assert_array_equal(selected.data, [5, 3, 5])
-            (selected * Tensor([1, 2, 3])).sum().backward()
-            np.testing.assert_array_equal(gradient(x), [[0, 0, 0], [2, 0, 4]])
+        # Broadcast a singleton batch axis on the left and a missing one on the right.
+        a, b = rng.normal(size=(2, 1, 2, 3)), rng.normal(size=(3, 3, 2))
+        check("... i k, ... k j -> ... i j", a, b, a @ b)
 
     def test_shared_dot_product(self) -> None:
         x, w = Tensor([2.0, 3.0]), Tensor([1.0, 4.0])
@@ -199,13 +236,9 @@ class TestTensor(unittest.TestCase):
         np.testing.assert_array_equal(gradient(row), [[9.0, 9.0, 9.0]])
         np.testing.assert_array_equal(gradient(column), [[6.0], [6.0]])
 
-    def test_log_softmax(self) -> None:
-        """The two rows have probabilities [1/2, 1/2] and [1, 0] to machine precision."""
-        x = Tensor([[1e20, 1e20], [1000.0, -1000.0]])
-        log_p = x.log_softmax()
-        np.testing.assert_allclose(log_p.data, [[-np.log(2), -np.log(2)], [0, -2000]])
-
-        weights = Tensor([[1.0, 3.0], [4.0, 2.0]])
-        (weights * log_p).mean().backward()
-        # Subtract each row's total weight times its probabilities, then divide by 4.
-        np.testing.assert_allclose(gradient(x), np.array([[-1, 1], [-2, 2]]) / 4)
+    def test_einsum_rejects_nonleading_ellipsis(self) -> None:
+        x = Tensor(np.ones((2, 3)))
+        y = Tensor(np.arange(12).reshape(2, 2, 3))
+        for pattern in ("i ... j, i ... j -> i ... j", "i … j, i … j -> i … j"):
+            with self.subTest(pattern=pattern), self.assertRaises(ValueError):
+                einsum(x, y, pattern)

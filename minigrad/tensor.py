@@ -41,8 +41,7 @@ class _Operation:
     input order. If an input was broadcast, _unbroadcast sums over its
     copies. Together these steps compute the vector-Jacobian product (VJP).
 
-    Backward rules read tensors and indices by reference. Keep their data
-    unchanged until backward() finishes.
+    Treat incoming gradients as read-only. Several paths can share one array.
     """
 
     name: str
@@ -176,6 +175,10 @@ class Tensor:
         Start with dL/dL = 1. Process each tensor once all paths to the loss
         have contributed to its gradient. Only leaves retain a .grad array,
         which accumulates contributions across calls to backward().
+
+        Backward reads tensors and indices by reference. Keep their values
+        unchanged from the forward pass until backward() finishes. Run a
+        fresh forward pass after each optimizer step.
         """
         if self.data.size != 1:
             raise ValueError(f"loss must be a single value, got {self.data.shape}")
@@ -185,12 +188,18 @@ class Tensor:
             grad = grads.pop(tensor)
             op = tensor._op
             if op is None:
-                tensor.grad = _accumulate(tensor.grad, grad)
+                # Temporary gradients may share memory. Each leaf needs its own array.
+                if tensor.grad is None:
+                    tensor.grad = grad.copy()
+                else:
+                    tensor.grad = np.asarray(tensor.grad + grad)
                 continue
             for source, g in zip(op.inputs, op.grad_fn(grad), strict=True):
                 g = _unbroadcast(g, source.shape)
                 # A tensor used more than once gets the sum of its gradients.
-                grads[source] = _accumulate(grads.get(source), g)
+                if source in grads:
+                    g = grads[source] + g
+                grads[source] = np.asarray(g)  # Keep scalars as 0-D arrays for einops.
 
     def _outputs_first(self) -> Iterator[Tensor]:
         """Reverse depth-first postorder so each result precedes its inputs."""
@@ -254,11 +263,6 @@ def einsum(a: Tensor, b: Tensor, pattern: str) -> Tensor:
     return Tensor(einops.einsum(a.data, b.data, pattern), op)
 
 
-def _accumulate(previous: Array | None, grad: Array) -> Array:
-    """Sum contributions, keeping scalar gradients as 0-D arrays for einops."""
-    return np.asarray(grad if previous is None else previous + grad)
-
-
 def _unbroadcast(grad: Array, shape: tuple[int, ...]) -> Array:
     """Restore an input's shape by summing broadcast axes and expanding reduced ones.
 
@@ -266,11 +270,11 @@ def _unbroadcast(grad: Array, shape: tuple[int, ...]) -> Array:
     leading axis to get (2, 3), then over the last axis to recover (2, 1).
     """
     if grad.shape == shape:
-        return np.copy(grad)  # The two inputs of x + y need independent gradients.
+        return grad
     while grad.ndim > len(shape):
         grad = grad.sum(axis=0)
     for axis in range(-grad.ndim, 0):
         if shape[axis] == 1 and grad.shape[axis] != 1:
             grad = grad.sum(axis=axis, keepdims=True)
     # A reduction or einsum can leave a singleton axis to expand back to full size.
-    return np.broadcast_to(grad, shape).copy()
+    return np.broadcast_to(grad, shape)

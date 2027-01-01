@@ -9,7 +9,12 @@ from .tensor import Tensor
 
 
 class Optimizer(ABC):
-    """Manage shared parameters and their gradients across training steps."""
+    """Update the parameters supplied at construction.
+
+    The optimizer consumes the iterable once and keeps references to the tensors.
+    Finish assembling the model and tying weights before creating the optimizer.
+    Rebuild it if you add, remove, or replace parameters.
+    """
 
     def __init__(self, parameters: Iterable[Tensor], learning_rate: float) -> None:
         # A shared tensor collects gradients from every use. Update it once.

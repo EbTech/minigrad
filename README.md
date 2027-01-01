@@ -50,9 +50,13 @@ compares gradients with finite differences.
 
 A [Module](minigrad/module.py) discovers `Parameter` objects and child modules
 in its attributes and in flat lists and tuples. Plain tensors can still receive
-gradients, but discovery skips them. Pass `model.parameters()` to
-[SGD or Adam](minigrad/optim.py). `model.named_parameters()` yields each
-parameter once, with a name such as `layers.0.weights`.
+gradients, but discovery skips them. To share a weight, reuse the same
+`Parameter`. `model.named_parameters()` yields each parameter once, under
+its first name (e.g. `layers.0.weights`).
+
+Pass `model.parameters()` to [SGD or Adam](minigrad/optim.py) after tying
+weights. The optimizer keeps references to those tensors, so rebuild it
+if you replace them.
 
 `model.save_weights("model.npz")` stores weights and biases only. Call
 `model.load_weights("model.npz")` on a model with the same architecture and

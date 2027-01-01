@@ -9,7 +9,12 @@ from .tensor import Tensor
 
 
 class Parameter(Tensor):
-    """A tensor marked for automatic discovery by Module."""
+    """A tensor marked for automatic discovery by Module.
+
+    Reuse the same Parameter to share a weight. Two Parameters built from
+    the same float64 array can share storage but receive separate updates.
+    Use Parameter(values.copy()) for an independent weight.
+    """
 
 
 class Module:
