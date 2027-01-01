@@ -1,6 +1,5 @@
 """Named parameters and NumPy weight files for layers and models."""
 
-from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -9,16 +8,26 @@ import numpy as np
 from .tensor import Tensor
 
 
-class Module(ABC):
-    """A layer or model with explicitly named parameters.
+class Parameter(Tensor):
+    """A tensor marked for automatic discovery by Module."""
 
-    Implement _members() to list trainable tensors and child modules.
-    Their names form the paths used in weight files, e.g. layers.0.weights.
+
+class Module:
+    """A layer or model that discovers parameters and child modules.
+
+    Store them as instance attributes or in a flat list or tuple.
+    Attribute names and indices form weight keys such as layers.0.weights.
     """
 
-    @abstractmethod
     def _members(self) -> Iterator[tuple[str, Tensor | Module]]:
-        """Yield local names paired with trainable tensors or child modules."""
+        """Yield local members. Override for custom names or other containers."""
+        for name, value in vars(self).items():
+            if isinstance(value, (Parameter, Module)):
+                yield name, value
+            elif isinstance(value, (list, tuple)):
+                for i, item in enumerate(value):
+                    if isinstance(item, (Parameter, Module)):
+                        yield f"{name}.{i}", item
 
     def named_parameters(self) -> Iterator[tuple[str, Tensor]]:
         """Yield each parameter once, under the first path to it."""

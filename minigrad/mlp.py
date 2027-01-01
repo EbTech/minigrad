@@ -1,6 +1,6 @@
 """A fully connected classifier with one output logit per class."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from itertools import pairwise
 
 import numpy as np
@@ -31,7 +31,3 @@ class MLP(Module):
         for layer in hidden:
             x = layer(x).relu()
         return last(x)
-
-    def _members(self) -> Iterator[tuple[str, Linear]]:
-        for i, layer in enumerate(self.layers):
-            yield f"layers.{i}", layer

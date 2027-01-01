@@ -66,7 +66,8 @@ class Tensor:
     def __repr__(self) -> str:
         op = self._op.name if self._op is not None else None
         return (
-            f"Tensor(shape={self.shape}, op={op!r}, data={self.data}, grad={self.grad})"
+            f"{type(self).__name__}(shape={self.shape}, op={op!r}, "
+            f"data={self.data}, grad={self.grad})"
         )
 
     # Let jaxtyping and einops read the array metadata directly.

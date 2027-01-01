@@ -7,12 +7,31 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from minigrad import Module, Tensor
+from minigrad import Module, Parameter, Tensor
 from minigrad.mlp import MLP
 from minigrad.nn import Linear
 
 
 class TestModule(unittest.TestCase):
+    def test_discovery_skips_plain_tensors(self) -> None:
+        class Model(Module):
+            def __init__(self) -> None:
+                self.layer = Linear(2, 1, np.random.default_rng(0))
+                self.scales = (Tensor(1.0), Parameter(2.0))
+                self.cached = self.scales[0] * self.scales[1]
+
+        model = Model()
+        model.cached.backward()
+        self.assertIsNotNone(model.scales[0].grad)
+        self.assertEqual(
+            list(model.named_parameters()),
+            [
+                ("layer.weights", model.layer.weights),
+                ("layer.bias", model.layer.bias),
+                ("scales.1", model.scales[1]),
+            ],
+        )
+
     def test_shared_weights_have_one_name(self) -> None:
         model = MLP([2, 2, 2], np.random.default_rng(0))
         first, last = model.layers
