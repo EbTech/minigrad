@@ -56,7 +56,7 @@ class TestMLP(unittest.TestCase):
             return float(-np.log(p[np.arange(len(y)), y]).mean())
 
         check_grad(
-            lambda: cross_entropy(model(Tensor(x)), y),
+            lambda: cross_entropy(model(Tensor(x)), y).mean(),
             *params,
             reference=reference_loss,
         )
@@ -82,11 +82,18 @@ class TestMLP(unittest.TestCase):
 
 
 class TestCrossEntropy(unittest.TestCase):
+    def test_single_example(self) -> None:
+        logits = Tensor([0.0, 0.0])
+        loss = cross_entropy(logits, np.array(1))
+        self.assertEqual(loss.shape, ())
+        loss.backward()
+        np.testing.assert_allclose(gradient(logits), [0.5, -0.5])
+
     def test_extreme_logits(self) -> None:
         logits = Tensor([[1000.0, 0.0, -1000.0], [1e20, 1e20, 1e20]])
-        loss = cross_entropy(logits, np.array([2, 0]))
-        self.assertAlmostEqual(loss.data.item(), (2000 + np.log(3)) / 2)
-        loss.backward()
+        losses = cross_entropy(logits, np.array([2, 0]))
+        np.testing.assert_allclose(losses.data, [2000.0, np.log(3)], strict=True)
+        losses.mean().backward()
         np.testing.assert_allclose(
             gradient(logits), [[0.5, 0, -0.5], [-1 / 3, 1 / 6, 1 / 6]]
         )
@@ -95,13 +102,20 @@ class TestCrossEntropy(unittest.TestCase):
         logits = Tensor(np.random.default_rng(0).normal(size=(2, 3, 4)))
         y = np.array([[0, 2, 1], [1, 0, 3]])
         one_hot = np.eye(4)[y]
+        # Distinct weights expose any permutation of the losses.
+        weights = Tensor([[1, 0, 2], [3, 4, 5]])
 
         def reference_loss() -> float:
             scores = np.exp(logits.data)
             p = scores / scores.sum(axis=-1, keepdims=True)
-            return float(-(one_hot * np.log(p)).sum(axis=-1).mean())
+            losses = -(one_hot * np.log(p)).sum(axis=-1)
+            return float((losses * weights.data).sum())
 
-        check_grad(lambda: cross_entropy(logits, y), logits, reference=reference_loss)
+        check_grad(
+            lambda: (cross_entropy(logits, y) * weights).sum(),
+            logits,
+            reference=reference_loss,
+        )
         # Matching sample counts alone cannot catch a swapped pair of axes.
         with self.assertRaises(TypeCheckError):
             cross_entropy(logits, y.T)
@@ -151,11 +165,11 @@ class TestTraining(unittest.TestCase):
         params = list(model.parameters())
         optimizer = SGD(params, learning_rate=0.1)
 
-        cross_entropy(model(Tensor(x)), y).backward()
+        cross_entropy(model(Tensor(x)), y).mean().backward()
         full = [gradient(p).copy() for p in params]
         optimizer.zero_grad()
         for batch in (slice(0, 4), slice(4, None)):
-            loss = cross_entropy(model(Tensor(x[batch])), y[batch])
+            loss = cross_entropy(model(Tensor(x[batch])), y[batch]).mean()
             (loss * Tensor(len(y[batch]) / len(y))).backward()
 
         for p, expected in zip(params, full, strict=True):

@@ -59,14 +59,14 @@ def train(
         for start in range(0, len(x), batch_size):
             indices = order[start : start + batch_size]
             logits = model(Tensor(x[indices]))
-            loss = cross_entropy(logits, y[indices])
+            loss = cross_entropy(logits, y[indices]).mean()
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
 
         if epoch in (1, epochs) or epoch % log_every == 0:
             with no_grad():
-                loss = cross_entropy(model(Tensor(x)), y)
+                loss = cross_entropy(model(Tensor(x)), y).mean()
             print(f"epoch {epoch:>5}  loss {loss.data:.6f}")
 
 

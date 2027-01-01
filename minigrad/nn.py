@@ -5,7 +5,7 @@ from beartype import beartype
 from jaxtyping import Float64, Integer, jaxtyped
 
 from .module import Module, Parameter
-from .tensor import Indices, Tensor, einsum, rearrange
+from .tensor import Indices, Tensor, einsum
 
 
 class Linear(Module):
@@ -36,22 +36,23 @@ class Linear(Module):
 def cross_entropy(
     logits: Float64[Tensor, "*samples classes"],
     targets: Integer[Indices, "*samples"],
-) -> Float64[Tensor, ""]:
-    """Average the negative log probability of the target over all sample axes.
+) -> Float64[Tensor, "*samples"]:
+    """Return each target's negative log probability (surprisal).
+
+    The result has the same shape as targets. Use .mean() for the average
+    loss or .sum() for the total negative log-likelihood.
 
     Consider one example with three classes and target index 1. Indexing
     sends [0, -1, 0] back to log_softmax. For softmax probabilities p,
     the gradient with respect to the logits is [p0, p1 - 1, p2], the
     multiclass analogue of sigmoid(z) - y in the binary classifier.
-    Averaging over N examples divides each row's gradient by N.
     """
     if targets.size == 0:
         raise ValueError("Cross-entropy needs at least one example")
     if np.any((targets < 0) | (targets >= logits.shape[-1])):
         raise ValueError("Each target must be a valid zero-based class index")
 
-    # Flatten the sample axes in the same order as targets.ravel().
-    rows = rearrange(logits, "... classes -> (...) classes")
-    log_p = rows.log_softmax()
-    target_log_p = log_p[np.arange(targets.size), targets.ravel()]
-    return -target_log_p.mean()
+    log_p = logits.log_softmax()
+    # For a batch of sequences, select log_p[b, t, targets[b, t]] at each (b, t).
+    positions = np.indices(targets.shape, sparse=True)
+    return -log_p[*positions, targets]
